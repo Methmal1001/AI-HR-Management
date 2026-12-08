@@ -1,0 +1,26 @@
+{
+  "name": "hr-portal",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AI-Powered HR Management System - Nuxt 3 frontend",
+  "engines": {
+    "node": "22.17.0"
+  },
+  "scripts": {
+    "dev": "nuxt dev",
+    "build": "nuxt build",
+    "generate": "nuxt generate",
+    "preview": "nuxt preview",
+    "typecheck": "nuxt typecheck",
+    "postinstall": "nuxt prepare"
+  },
+  "dependencies": {
+    "nuxt": "3.21.11"
+  },
+  "devDependencies": {
+    "@nuxtjs/tailwindcss": "6.14.0",
+    "typescript": "5.9.3",
+    "vue-tsc": "3.4.1"
+  }
+}

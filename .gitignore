@@ -1,0 +1,43 @@
+# ---------- .NET ----------
+bin/
+obj/
+*.user
+*.suo
+.vs/
+*.rsuser
+TestResults/
+appsettings.*.local.json
+appsettings.Production.json
+secrets.json
+
+# ---------- Node / Nuxt ----------
+node_modules/
+.nuxt/
+.output/
+.nitro/
+.cache/
+.data/
+dist/
+*.log
+
+# ---------- Python ----------
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# ---------- Environment / secrets ----------
+.env
+.env.*
+!.env.example
+*.pfx
+*.key
+
+# ---------- Generated output (keep folders, not files) ----------
+reports/*
+!reports/.gitkeep
+
+# ---------- OS / editors ----------
+.DS_Store
+Thumbs.db
+.idea/
