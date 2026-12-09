@@ -1,4 +1,7 @@
-﻿IF OBJECT_ID(N'[__EFMigrationsHistory]') IS NULL
+﻿SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
+IF OBJECT_ID(N'[__EFMigrationsHistory]') IS NULL
 BEGIN
     CREATE TABLE [__EFMigrationsHistory] (
         [MigrationId] nvarchar(150) NOT NULL,
@@ -827,6 +830,194 @@ IF NOT EXISTS (
 BEGIN
     INSERT INTO [__EFMigrationsHistory] ([MigrationId], [ProductVersion])
     VALUES (N'20261208053029_InitialCreate', N'8.0.34');
+END;
+GO
+
+COMMIT;
+GO
+
+BEGIN TRANSACTION;
+GO
+
+IF NOT EXISTS (
+    SELECT * FROM [__EFMigrationsHistory]
+    WHERE [MigrationId] = N'20261208061442_AddDisciplinaryAndSystemSettings'
+)
+BEGIN
+    CREATE TABLE [DisciplinaryRecords] (
+        [Id] int NOT NULL IDENTITY,
+        [CaseNumber] nvarchar(30) NOT NULL,
+        [EmployeeId] int NOT NULL,
+        [IncidentDate] date NOT NULL,
+        [Category] nvarchar(50) NOT NULL,
+        [Description] nvarchar(2000) NOT NULL,
+        [ActionTaken] nvarchar(50) NOT NULL,
+        [Status] nvarchar(20) NOT NULL,
+        [IssuedById] int NULL,
+        [ClosedDate] date NULL,
+        [CreatedAt] datetimeoffset NOT NULL,
+        [UpdatedAt] datetimeoffset NOT NULL,
+        CONSTRAINT [PK_DisciplinaryRecords] PRIMARY KEY ([Id]),
+        CONSTRAINT [FK_DisciplinaryRecords_Employees_EmployeeId] FOREIGN KEY ([EmployeeId]) REFERENCES [Employees] ([Id]) ON DELETE NO ACTION,
+        CONSTRAINT [FK_DisciplinaryRecords_Employees_IssuedById] FOREIGN KEY ([IssuedById]) REFERENCES [Employees] ([Id]) ON DELETE NO ACTION
+    );
+END;
+GO
+
+IF NOT EXISTS (
+    SELECT * FROM [__EFMigrationsHistory]
+    WHERE [MigrationId] = N'20261208061442_AddDisciplinaryAndSystemSettings'
+)
+BEGIN
+    CREATE TABLE [SystemSettings] (
+        [Id] int NOT NULL IDENTITY,
+        [Category] nvarchar(50) NOT NULL,
+        [Key] nvarchar(100) NOT NULL,
+        [Value] nvarchar(500) NOT NULL,
+        [Description] nvarchar(500) NULL,
+        [CreatedAt] datetimeoffset NOT NULL,
+        [UpdatedAt] datetimeoffset NOT NULL,
+        CONSTRAINT [PK_SystemSettings] PRIMARY KEY ([Id])
+    );
+END;
+GO
+
+IF NOT EXISTS (
+    SELECT * FROM [__EFMigrationsHistory]
+    WHERE [MigrationId] = N'20261208061442_AddDisciplinaryAndSystemSettings'
+)
+BEGIN
+    CREATE UNIQUE INDEX [IX_DisciplinaryRecords_CaseNumber] ON [DisciplinaryRecords] ([CaseNumber]);
+END;
+GO
+
+IF NOT EXISTS (
+    SELECT * FROM [__EFMigrationsHistory]
+    WHERE [MigrationId] = N'20261208061442_AddDisciplinaryAndSystemSettings'
+)
+BEGIN
+    CREATE INDEX [IX_DisciplinaryRecords_EmployeeId_IncidentDate] ON [DisciplinaryRecords] ([EmployeeId], [IncidentDate]);
+END;
+GO
+
+IF NOT EXISTS (
+    SELECT * FROM [__EFMigrationsHistory]
+    WHERE [MigrationId] = N'20261208061442_AddDisciplinaryAndSystemSettings'
+)
+BEGIN
+    CREATE INDEX [IX_DisciplinaryRecords_IssuedById] ON [DisciplinaryRecords] ([IssuedById]);
+END;
+GO
+
+IF NOT EXISTS (
+    SELECT * FROM [__EFMigrationsHistory]
+    WHERE [MigrationId] = N'20261208061442_AddDisciplinaryAndSystemSettings'
+)
+BEGIN
+    CREATE UNIQUE INDEX [IX_SystemSettings_Key] ON [SystemSettings] ([Key]);
+END;
+GO
+
+IF NOT EXISTS (
+    SELECT * FROM [__EFMigrationsHistory]
+    WHERE [MigrationId] = N'20261208061442_AddDisciplinaryAndSystemSettings'
+)
+BEGIN
+    INSERT INTO [__EFMigrationsHistory] ([MigrationId], [ProductVersion])
+    VALUES (N'20261208061442_AddDisciplinaryAndSystemSettings', N'8.0.34');
+END;
+GO
+
+COMMIT;
+GO
+
+BEGIN TRANSACTION;
+GO
+
+IF NOT EXISTS (
+    SELECT * FROM [__EFMigrationsHistory]
+    WHERE [MigrationId] = N'20261208085524_AddAIChatHistory'
+)
+BEGIN
+    CREATE TABLE [AIConversations] (
+        [Id] uniqueidentifier NOT NULL,
+        [UserId] int NOT NULL,
+        [IsActive] bit NOT NULL,
+        [CreatedAt] datetimeoffset NOT NULL,
+        [UpdatedAt] datetimeoffset NOT NULL,
+        CONSTRAINT [PK_AIConversations] PRIMARY KEY ([Id]),
+        CONSTRAINT [FK_AIConversations_Users_UserId] FOREIGN KEY ([UserId]) REFERENCES [Users] ([Id]) ON DELETE NO ACTION
+    );
+END;
+GO
+
+IF NOT EXISTS (
+    SELECT * FROM [__EFMigrationsHistory]
+    WHERE [MigrationId] = N'20261208085524_AddAIChatHistory'
+)
+BEGIN
+    CREATE TABLE [AIMessages] (
+        [Id] bigint NOT NULL IDENTITY,
+        [ConversationId] uniqueidentifier NOT NULL,
+        [Role] nvarchar(20) NOT NULL,
+        [Content] nvarchar(max) NOT NULL,
+        [Timestamp] datetimeoffset NOT NULL,
+        CONSTRAINT [PK_AIMessages] PRIMARY KEY ([Id]),
+        CONSTRAINT [FK_AIMessages_AIConversations_ConversationId] FOREIGN KEY ([ConversationId]) REFERENCES [AIConversations] ([Id]) ON DELETE NO ACTION
+    );
+END;
+GO
+
+IF NOT EXISTS (
+    SELECT * FROM [__EFMigrationsHistory]
+    WHERE [MigrationId] = N'20261208085524_AddAIChatHistory'
+)
+BEGIN
+    CREATE INDEX [IX_AIConversations_UserId_IsActive] ON [AIConversations] ([UserId], [IsActive]);
+END;
+GO
+
+IF NOT EXISTS (
+    SELECT * FROM [__EFMigrationsHistory]
+    WHERE [MigrationId] = N'20261208085524_AddAIChatHistory'
+)
+BEGIN
+    CREATE INDEX [IX_AIMessages_ConversationId_Timestamp] ON [AIMessages] ([ConversationId], [Timestamp]);
+END;
+GO
+
+IF NOT EXISTS (
+    SELECT * FROM [__EFMigrationsHistory]
+    WHERE [MigrationId] = N'20261208085524_AddAIChatHistory'
+)
+BEGIN
+    INSERT INTO [__EFMigrationsHistory] ([MigrationId], [ProductVersion])
+    VALUES (N'20261208085524_AddAIChatHistory', N'8.0.34');
+END;
+GO
+
+COMMIT;
+GO
+
+BEGIN TRANSACTION;
+GO
+
+IF NOT EXISTS (
+    SELECT * FROM [__EFMigrationsHistory]
+    WHERE [MigrationId] = N'20261209051134_AddAIMessageMetadata'
+)
+BEGIN
+    ALTER TABLE [AIMessages] ADD [Metadata] nvarchar(max) NULL;
+END;
+GO
+
+IF NOT EXISTS (
+    SELECT * FROM [__EFMigrationsHistory]
+    WHERE [MigrationId] = N'20261209051134_AddAIMessageMetadata'
+)
+BEGIN
+    INSERT INTO [__EFMigrationsHistory] ([MigrationId], [ProductVersion])
+    VALUES (N'20261209051134_AddAIMessageMetadata', N'8.0.34');
 END;
 GO
 

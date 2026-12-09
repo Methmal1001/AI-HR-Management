@@ -7,8 +7,8 @@ Development target: Windows, later a private company office network.
 E:\2026\AI-HR-Management
 ├── frontend\hr-portal          Nuxt 3 + Vue 3 + Tailwind CSS + TypeScript   (Node.js 22.17.0)
 ├── backend\HRManagement.API    ASP.NET Core 8 Web API + EF Core 8
-├── database                    SQL scripts and database notes
-│   ├── scripts
+├── backend\scripts             DB maintenance scripts (.ps1) + SQL schema / sample-data scripts
+├── database                    database notes
 │   └── seed-data
 └── README.md
 ```
@@ -17,11 +17,12 @@ E:\2026\AI-HR-Management
 
 | Component | State |
 |---|---|
-| SQL Server database `AI_HR_Management_DB` on `ISDU02\SQLEXPRESS` | ✅ created via EF Core migration, 21 tables, fictional sample data seeded |
-| Backend (`net8.0`, EF Core 8.0.34, Swagger) | ✅ read-only endpoints: health, dashboard, employees, departments |
-| Frontend (Nuxt 3.21.11) | ✅ dashboard, employee list/detail, departments; other modules shown as planned |
-| Authentication / authorization (JWT, roles) | ⏳ next phase — run locally only until then |
-| Attendance Excel export (ClosedXML), Python analysis, Ollama AI agent, RAG | ⏳ later phases |
+| SQL Server database `AI_HR_Management_DB` on `ISDU02\SQLEXPRESS` | ✅ created via EF Core migrations, 25 tables, fictional sample data (AI chat tables fill as the assistant is used) |
+| Backend (`net8.0`, EF Core 8.0.34, Swagger) | ✅ read-only endpoints for every module (see backend README) |
+| Frontend (Nuxt 3.21.11) | ✅ sign-in page, all modules show live sample data; menu filtered by role |
+| AI HR Assistant (Ollama `llama3.1:8b`) | ✅ local model, read-only HR tools |
+| Sign-in (cookie) + role-based access | ✅ every endpoint needs sign-in; HR data needs an HR role, admin pages System Administrator |
+| Python analysis, RAG over policy documents | ⏳ later phases |
 
 ## Quick start (PowerShell)
 

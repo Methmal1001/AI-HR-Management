@@ -28,6 +28,10 @@ public class HRDbContext : DbContext
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<PerformanceReview> PerformanceReviews => Set<PerformanceReview>();
     public DbSet<TrainingRecord> TrainingRecords => Set<TrainingRecord>();
+    public DbSet<DisciplinaryRecord> DisciplinaryRecords => Set<DisciplinaryRecord>();
+    public DbSet<SystemSetting> SystemSettings => Set<SystemSetting>();
+    public DbSet<AIConversation> AIConversations => Set<AIConversation>();
+    public DbSet<AIMessage> AIMessages => Set<AIMessage>();
 
     protected override void ConfigureConventions(ModelConfigurationBuilder builder)
     {
@@ -241,6 +245,46 @@ public class HRDbContext : DbContext
             e.Property(x => x.Provider).HasMaxLength(150);
             e.Property(x => x.Status).HasMaxLength(20);
             e.Property(x => x.Score).HasPrecision(5, 2);
+        });
+
+        // ---------- Disciplinary & settings ----------
+        b.Entity<DisciplinaryRecord>(e =>
+        {
+            e.HasIndex(x => x.CaseNumber).IsUnique();
+            e.HasIndex(x => new { x.EmployeeId, x.IncidentDate });
+            e.Property(x => x.CaseNumber).HasMaxLength(30);
+            e.Property(x => x.Category).HasMaxLength(50);
+            e.Property(x => x.Description).HasMaxLength(2000);
+            e.Property(x => x.ActionTaken).HasMaxLength(50);
+            e.Property(x => x.Status).HasMaxLength(20);
+            e.HasOne(x => x.Employee).WithMany().HasForeignKey(x => x.EmployeeId);
+            e.HasOne(x => x.IssuedBy).WithMany().HasForeignKey(x => x.IssuedById);
+        });
+
+        b.Entity<SystemSetting>(e =>
+        {
+            e.HasIndex(x => x.Key).IsUnique();
+            e.Property(x => x.Category).HasMaxLength(50);
+            e.Property(x => x.Key).HasMaxLength(100);
+            e.Property(x => x.Value).HasMaxLength(500);
+            e.Property(x => x.Description).HasMaxLength(500);
+        });
+
+        b.Entity<AIConversation>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.UserId, x.IsActive });
+            e.Property(x => x.Id).ValueGeneratedOnAdd();
+            e.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId);
+        });
+
+        b.Entity<AIMessage>(e =>
+        {
+            e.HasIndex(x => new { x.ConversationId, x.Timestamp });
+            e.Property(x => x.Role).HasMaxLength(20);
+            e.Property(x => x.Content).HasColumnType("nvarchar(max)");
+            e.Property(x => x.Metadata).HasColumnType("nvarchar(max)");
+            e.HasOne(x => x.Conversation).WithMany(c => c.Messages).HasForeignKey(x => x.ConversationId);
         });
 
         // HR records must never be removed by cascading deletes (avoids multiple cascade paths too).

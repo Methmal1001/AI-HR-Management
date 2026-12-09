@@ -1,6 +1,8 @@
 import type { Config } from 'tailwindcss'
 
 export default <Partial<Config>>{
+  // Night mode: the 'dark' class on <html> (set by composables/useTheme.ts) switches the colours in assets/css/main.css.
+  darkMode: 'class',
   theme: {
     extend: {
       colors: {

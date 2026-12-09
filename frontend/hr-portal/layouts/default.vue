@@ -13,6 +13,7 @@ const today = new Intl.DateTimeFormat('en-LK', { dateStyle: 'full', timeZone: 'A
         <p class="hidden text-sm text-slate-500 sm:block">{{ today }}</p>
         <div class="ml-auto flex items-center gap-3">
           <span class="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-800">Sample data</span>
+          <ThemeToggle />
         </div>
       </header>
 

@@ -16,13 +16,17 @@ Working directory: `E:\2026\AI-HR-Management\frontend\hr-portal`
 ```powershell
 nvm use 22.17.0
 npm install
-Copy-Item .env.example .env      # optional: change NUXT_PUBLIC_API_BASE
+# no .env needed: the dev server forwards /api to the API (nitro.devProxy in nuxt.config.ts)
 npm run dev                      # http://localhost:3000
 npm run typecheck
 npm run build
 ```
 
-The backend must be running at `https://localhost:7180` (see `backend/README.md`).
+The backend must be running at `https://localhost:7180` (see `backend/README.md`). The browser only calls
+`/api` on the portal itself; the dev server proxies it, so the HttpOnly sign-in cookie is first-party. Open
+http://localhost:3000 (or the port `npm run dev` prints) and sign in with a sample account
+(`backend/scripts/README.md`). The menu shows only the modules your roles may open; the API enforces the same rules.
+In production, put the portal and the API behind one reverse proxy (same origin) the same way.
 
 ## `.npmrc` — why `legacy-peer-deps=true`
 
@@ -36,11 +40,25 @@ installed normally.
 
 ```
 assets/css/main.css     Tailwind + shared component classes
-components/             AppSidebar, StatCard, LoadingState, ErrorState, AppToasts
-composables/            useApi (typed $fetch), useToast, useNavigation
+components/             AppSidebar, DataTable, PageHeader, StatusBadge, EmployeeCell, StatCard, LoadingState, ErrorState, AppToasts
+composables/            useApi (typed $fetch), usePagedList, useLoad, useDepartments, useToast, useNavigation
 layouts/default.vue     sidebar + header shell
-pages/                  dashboard, employees (list + detail), departments, modules/[slug] (planned modules)
+pages/                  dashboard, employees, departments, modules/<module>.vue (one page per module), modules/[slug] (planned)
+utils/format.ts         date / time / LKR formatting (Asia/Colombo)
 types/api.ts            API DTO types
 ```
 
 Rendering mode is SPA (`ssr: false`): the browser talks only to the .NET API, never to SQL Server.
+
+## Day / night mode
+
+The ☀️ / 🌙 button in the top bar (and on the sign-in page) switches between day and night mode. The choice is saved in
+the browser (`hr-portal-theme`); without a saved choice the Windows / browser setting is used. An inline script in
+`nuxt.config.ts` applies it before the first paint. Tailwind uses `darkMode: 'class'`; the shared colours are remapped
+for night mode at the end of `assets/css/main.css`, so new pages that use the same slate / brand / status colours switch
+automatically.
+
+## AI Assistant page
+
+Chat history (kept until the user deletes it), New chat, a Stop button, progress messages, and confirmation cards for
+changes such as adding an attendance record (nothing is saved until Confirm).

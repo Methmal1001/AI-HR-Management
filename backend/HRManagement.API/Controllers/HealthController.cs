@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using HRManagement.API.Configuration;
 using HRManagement.API.Data;
 using Microsoft.AspNetCore.Mvc;
@@ -5,6 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace HRManagement.API.Controllers;
 
 [ApiController]
+[AllowAnonymous]
 [Route("api/[controller]")]
 [Produces("application/json")]
 public sealed class HealthController : ControllerBase

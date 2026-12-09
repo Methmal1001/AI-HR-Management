@@ -1,3 +1,5 @@
+using HRManagement.API.Authorization;
+using Microsoft.AspNetCore.Authorization;
 using HRManagement.API.DTOs;
 using HRManagement.API.Interfaces;
 using Microsoft.AspNetCore.Mvc;
@@ -9,6 +11,7 @@ namespace HRManagement.API.Controllers;
 /// in the authentication phase; until then this API must only run on the local development machine.
 /// </summary>
 [ApiController]
+[Authorize(Policy = Policies.HrStaff)]
 [Route("api/[controller]")]
 [Produces("application/json")]
 public sealed class EmployeesController : ControllerBase

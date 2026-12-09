@@ -1,7 +1,10 @@
+import type { Access } from '~/composables/useAuth'
+
 export interface NavItem {
   label: string
   to: string
-  ready?: boolean
+  /** Who sees the item; must match the API policy of the data it shows. Default 'staff'. */
+  access?: Access
 }
 
 export interface NavGroup {
@@ -9,20 +12,20 @@ export interface NavGroup {
   items: NavItem[]
 }
 
-/** All 20 HR modules. Items without `ready` link to a "planned module" page until implemented. */
+/** All HR modules. */
 export const navigation: NavGroup[] = [
   {
     title: 'Overview',
     items: [
-      { label: 'HR Dashboard', to: '/', ready: true },
-      { label: 'AI HR Assistant', to: '/modules/ai-assistant' },
+      { label: 'HR Dashboard', to: '/' },
+      { label: 'AI HR Assistant', to: '/modules/ai-assistant', access: 'any' },
     ],
   },
   {
     title: 'People',
     items: [
-      { label: 'Employees', to: '/employees', ready: true },
-      { label: 'Departments', to: '/departments', ready: true },
+      { label: 'Employees', to: '/employees' },
+      { label: 'Departments', to: '/departments' },
       { label: 'Designations', to: '/modules/designations' },
       { label: 'Employee Documents', to: '/modules/employee-documents' },
     ],
@@ -32,7 +35,7 @@ export const navigation: NavGroup[] = [
     items: [
       { label: 'Attendance', to: '/modules/attendance' },
       { label: 'Leave', to: '/modules/leave' },
-      { label: 'Holidays', to: '/modules/holidays' },
+      { label: 'Holidays', to: '/modules/holidays', access: 'any' },
       { label: 'Shifts', to: '/modules/shifts' },
     ],
   },
@@ -40,7 +43,7 @@ export const navigation: NavGroup[] = [
     title: 'HR Operations',
     items: [
       { label: 'Payroll Information', to: '/modules/payroll' },
-      { label: 'HR Policies', to: '/modules/hr-policies' },
+      { label: 'HR Policies', to: '/modules/hr-policies', access: 'any' },
       { label: 'Performance', to: '/modules/performance' },
       { label: 'Training', to: '/modules/training' },
       { label: 'Disciplinary Records', to: '/modules/disciplinary' },
@@ -50,16 +53,31 @@ export const navigation: NavGroup[] = [
   {
     title: 'Administration',
     items: [
-      { label: 'Users', to: '/modules/users' },
-      { label: 'Roles & Permissions', to: '/modules/roles' },
-      { label: 'Audit Logs', to: '/modules/audit-logs' },
-      { label: 'System Settings', to: '/modules/settings' },
+      { label: 'Users', to: '/modules/users', access: 'admin' },
+      { label: 'Roles & Permissions', to: '/modules/roles', access: 'admin' },
+      { label: 'Audit Logs', to: '/modules/audit-logs', access: 'admin' },
+      { label: 'System Settings', to: '/modules/settings', access: 'admin' },
     ],
   },
 ]
 
+const allItems = navigation.flatMap((g) => g.items)
+
+/** Access needed for a route path (most specific nav item wins; unknown pages need HR staff). */
+export function accessFor(path: string): Access {
+  const match = allItems
+    .filter((i) => (i.to === '/' ? path === '/' : path === i.to || path.startsWith(`${i.to}/`)))
+    .sort((a, b) => b.to.length - a.to.length)[0]
+  return match?.access ?? 'staff'
+}
+
 export function useNavigation() {
-  const all = navigation.flatMap((g) => g.items)
-  const findBySlug = (slug: string) => all.find((i) => i.to === `/modules/${slug}`)
-  return { navigation, findBySlug }
+  const auth = useAuth()
+  const visible = computed<NavGroup[]>(() =>
+    navigation
+      .map((g) => ({ ...g, items: g.items.filter((i) => auth.can(i.access ?? 'staff')) }))
+      .filter((g) => g.items.length > 0),
+  )
+  const findBySlug = (slug: string) => allItems.find((i) => i.to === `/modules/${slug}`)
+  return { navigation: visible, findBySlug }
 }

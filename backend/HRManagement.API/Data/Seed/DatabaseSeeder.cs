@@ -15,7 +15,7 @@ namespace HRManagement.API.Data.Seed;
 /// </para>
 /// All data is fictional.
 /// </summary>
-public sealed class DatabaseSeeder
+public sealed partial class DatabaseSeeder
 {
     public static readonly DateOnly SampleStart = new(2026, 9, 1);
     public static readonly DateOnly SampleEnd = new(2026, 12, 7);
@@ -26,12 +26,14 @@ public sealed class DatabaseSeeder
 
     private readonly HRDbContext _db;
     private readonly ILogger<DatabaseSeeder> _logger;
+    private readonly IConfiguration _config;
     private readonly DateTimeOffset _seedTimestamp = new(2026, 8, 31, 8, 0, 0, SriLankaTime.Offset);
 
-    public DatabaseSeeder(HRDbContext db, ILogger<DatabaseSeeder> logger)
+    public DatabaseSeeder(HRDbContext db, ILogger<DatabaseSeeder> logger, IConfiguration config)
     {
         _db = db;
         _logger = logger;
+        _config = config;
     }
 
     public async Task SeedAsync(CancellationToken ct = default)
@@ -51,6 +53,10 @@ public sealed class DatabaseSeeder
         await SeedPerformanceReviewsAsync(ct);
         await SeedTrainingRecordsAsync(ct);
         await SeedEmployeeDocumentsAsync(ct);
+        await SeedDisciplinaryRecordsAsync(ct);
+        await SeedSystemSettingsAsync(ct);
+        await SeedUsersAsync(ct);
+        await SeedAuditLogsAsync(ct);
         _logger.LogInformation("Database seeding finished.");
     }
 

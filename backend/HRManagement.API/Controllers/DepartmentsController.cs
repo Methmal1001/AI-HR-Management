@@ -1,3 +1,5 @@
+using HRManagement.API.Authorization;
+using Microsoft.AspNetCore.Authorization;
 using HRManagement.API.DTOs;
 using HRManagement.API.Interfaces;
 using Microsoft.AspNetCore.Mvc;
@@ -5,6 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace HRManagement.API.Controllers;
 
 [ApiController]
+[Authorize(Policy = Policies.HrStaff)]
 [Route("api/[controller]")]
 [Produces("application/json")]
 public sealed class DepartmentsController : ControllerBase

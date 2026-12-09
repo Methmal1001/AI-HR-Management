@@ -8,6 +8,10 @@ using HRManagement.API.Middleware;
 using HRManagement.API.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
+using HRManagement.API.Services.AI;
+using HRManagement.API.Authorization;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -17,7 +21,38 @@ var connectionString = builder.Configuration.GetConnectionString("HRDatabase")
 
 builder.Services.Configure<AttendanceOptions>(builder.Configuration.GetSection(AttendanceOptions.SectionName));
 builder.Services.Configure<ReportOptions>(builder.Configuration.GetSection(ReportOptions.SectionName));
+builder.Services.Configure<OllamaOptions>(builder.Configuration.GetSection(OllamaOptions.SectionName));
 var corsOptions = builder.Configuration.GetSection(CorsOptions.SectionName).Get<CorsOptions>() ?? new CorsOptions();
+
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
+    {
+        options.Cookie.Name = "hr.portal.auth";
+        options.Cookie.HttpOnly = true;
+        // The portal reaches the API through the Nuxt proxy (same origin), so Lax is enough and blocks cross-site POSTs.
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+        options.SlidingExpiration = true;
+        options.LoginPath = "/api/auth/login";
+        options.Events.OnRedirectToLogin = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
+        };
+        options.Events.OnRedirectToAccessDenied = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return Task.CompletedTask;
+        };
+    });
+builder.Services.AddAuthorization(options =>
+{
+    // Every endpoint needs a signed-in user unless it is marked [AllowAnonymous] (health, login).
+    options.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
+    options.AddPolicy(Policies.HrStaff, p => p.RequireRole(Policies.HrStaffRoles));
+    options.AddPolicy(Policies.SystemAdmin, p => p.RequireRole(RoleNames.SystemAdministrator));
+});
 
 // ---------- Data ----------
 builder.Services.AddDbContext<HRDbContext>(options =>
@@ -31,9 +66,28 @@ builder.Services.AddScoped<DatabaseSeeder>();
 // ---------- Application services ----------
 builder.Services.AddScoped<IEmployeeService, EmployeeService>();
 builder.Services.AddScoped<IDashboardService, DashboardService>();
+builder.Services.AddScoped<IOrganizationService, OrganizationService>();
+builder.Services.AddScoped<IAttendanceService, AttendanceService>();
+builder.Services.AddScoped<IAttendanceEntryService, AttendanceEntryService>();
+builder.Services.AddScoped<ILeaveService, LeaveService>();
+builder.Services.AddScoped<IHrOperationsService, HrOperationsService>();
+builder.Services.AddScoped<IAdminService, AdminService>();
+builder.Services.AddScoped<IReportService, ReportService>();
+builder.Services.AddScoped<IOllamaService, OllamaService>();
+builder.Services.AddScoped<IAIToolRegistry, AIToolRegistry>();
+builder.Services.AddScoped<IAIAgentService, AIAgentService>();
+builder.Services.AddSingleton<IAIReportStore, AIReportStore>();
+builder.Services.AddSingleton<AIPendingActionStore>();
+builder.Services.AddHostedService<AIWarmUpService>();
+builder.Services.AddHttpClient("Ollama", (sp, client) =>
+{
+    var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<OllamaOptions>>().Value;
+    client.BaseAddress = new Uri(options.BaseUrl.TrimEnd('/') + "/");
+});
 
 // ---------- Web ----------
-builder.Services.AddControllers();
+builder.Services.AddControllers()
+    .AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new FlexibleTimeOnlyConverter()));
 builder.Services.AddProblemDetails();
 
 builder.Services.AddCors(options =>
@@ -41,6 +95,7 @@ builder.Services.AddCors(options =>
     options.AddPolicy("Frontend", policy => policy
         .WithOrigins(corsOptions.AllowedOrigins)
         .AllowAnyHeader()
+        .AllowCredentials()
         .WithMethods("GET", "POST", "PUT", "PATCH", "DELETE"));
 });
 
@@ -97,6 +152,7 @@ else
 app.UseHttpsRedirection();
 app.UseCors("Frontend");
 app.UseRateLimiter();
+app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
 

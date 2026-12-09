@@ -3,6 +3,12 @@ defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const { navigation } = useNavigation()
 const route = useRoute()
+const auth = useAuth()
+
+async function logout() {
+  await auth.logout()
+  await navigateTo('/login')
+}
 
 function isActive(to: string) {
   return to === '/' ? route.path === '/' : route.path.startsWith(to)
@@ -32,16 +38,23 @@ function isActive(to: string) {
           v-for="item in group.items"
           :key="item.to"
           :to="item.to"
-          class="flex items-center justify-between rounded-lg px-3 py-2 text-sm transition"
+          class="flex items-center rounded-lg px-3 py-2 text-sm transition"
           :class="isActive(item.to) ? 'bg-brand-50 font-medium text-brand-700' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'"
           @click="emit('close')"
         >
           <span>{{ item.label }}</span>
-          <span v-if="!item.ready" class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-400">soon</span>
         </NuxtLink>
       </div>
     </nav>
 
-    <div class="border-t border-slate-200 px-5 py-3 text-xs text-slate-400">Development build · sample data</div>
+    <div class="border-t border-slate-200 px-4 py-3">
+      <div v-if="auth.user.value" class="mb-2 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <p class="truncate text-xs font-medium text-slate-700">{{ auth.user.value.username }}</p>
+          <p class="truncate text-[11px] text-slate-400">{{ auth.user.value.roles.join(', ') }}</p>
+        </div>
+      </div>
+      <button v-if="auth.user.value" class="btn-secondary w-full" @click="logout">Sign out</button>
+    </div>
   </aside>
 </template>
