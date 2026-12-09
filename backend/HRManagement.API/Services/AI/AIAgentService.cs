@@ -36,6 +36,11 @@ public sealed class AIAgentService : IAIAgentService
         ["my_leave_balance"] = ("GetMyLeaveBalance", "Checking your leave balance..."),
         ["leave_applications"] = ("GetLeaveApplicationStatus", "Checking leave applications..."),
         ["policy_search"] = ("SearchHRPolicies", "Searching approved HR policies..."),
+        ["employee_attendance"] = ("GetEmployeeAttendance", "Reading the employee's attendance records..."),
+        ["holidays"] = ("GetHolidays", "Checking the holiday calendar..."),
+        ["employee_directory"] = ("GetEmployeeDirectory", "Looking up employees..."),
+        ["headcount"] = ("GetHeadcount", "Counting employees..."),
+        ["on_leave"] = ("GetEmployeesOnLeave", "Checking who is on leave..."),
     };
 
     private readonly IOllamaService _ollama;
@@ -68,9 +73,10 @@ public sealed class AIAgentService : IAIAgentService
     }
 
     public async Task<AIChatResponse> ChatAsync(string message, ClaimsPrincipal user, string? conversationId,
-        Func<string, Task>? progress, CancellationToken ct)
+        Func<string, Task>? progress, CancellationToken ct, Func<string, Task>? answerDelta = null)
     {
         var clock = Stopwatch.StartNew();
+        var partial = new StringBuilder(); // what the writer has written so far (kept if the user presses Stop)
         var correlationId = Guid.NewGuid().ToString("N");
         var userId = UserId(user);
         progress ??= _ => Task.CompletedTask;
@@ -123,6 +129,10 @@ public sealed class AIAgentService : IAIAgentService
                 return await PrepareAttendanceAsync(decision, message, user, conversation.Id, Reply, ct);
             }
 
+            // A company summary can't answer a question about one person: use that person's records instead.
+            if (decision is { Tool: "attendance_summary" or "department_summary", Employee: not null })
+                decision = decision with { Tool = "employee_attendance" };
+
             if (decision is null || !ToolMap.TryGetValue(decision.Tool, out var map))
                 return await Reply(HelpText(user, firstName), "help");
 
@@ -133,12 +143,41 @@ public sealed class AIAgentService : IAIAgentService
             var (answer, table, reports) = result.Success
                 ? Compose(decision.Tool, result, range, note, decision)
                 : (FriendlyError(result.Error, user), null, Array.Empty<AIReportReference>());
+
+            // The agent's answer step: the writer model reads the rows and answers the actual question in its own
+            // words. The template answer above is its checked summary, and the fallback if the writer is unavailable.
+            var data = JsonSerializer.SerializeToElement(result.Data, Web);
+            if (result.Success && ShouldWrite(decision.Tool) && AIAnswerWriter.HasRows(data) && !AsksForFullList(message))
+            {
+                await progress("Reading the records and writing the answer...");
+                var facts = AIAnswerWriter.UserMessage(message,
+                    AIQuestionRouter.IsFollowUp(message, previousQuestion) ? previousQuestion : null,
+                    SriLankaTime.Today, LookupText(decision, map.Status), range is null ? null : RangeText(range),
+                    note, answer, data, _options.FactsMaxChars);
+                var written = await _ollama.StreamChatAsync(
+                    _options.WriterModel, AIAnswerWriter.SystemPrompt, facts, _options.WriterMaxTokens,
+                    async piece => { partial.Append(piece); await (answerDelta?.Invoke(piece) ?? Task.CompletedTask); },
+                    ct);
+                var problem = written is { Success: true, Content: { } text } && !string.IsNullOrWhiteSpace(text)
+                    ? AIAnswerWriter.Check(text, facts, written.Timings?.OutputTokens >= _options.WriterMaxTokens)
+                    : $"writer unavailable ({written.Error})";
+                if (problem is null)
+                    answer = AIAnswerWriter.Neutral(written.Content!.Trim());
+                else
+                {
+                    // The checked template answer (and the full table) is shown instead of a doubtful written answer.
+                    _logger.LogWarning("AI written answer not used: {Problem}", problem);
+                    partial.Clear();
+                    await (answerDelta?.Invoke(AIAnswerWriter.ResetDraft) ?? Task.CompletedTask);
+                }
+            }
             return await Reply(answer, decision.Tool, result, table, reports);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // The user pressed Stop (the request was aborted). Keep the history readable, then let the cancellation end the request.
-            await SaveMessageAsync(conversation.Id, "assistant", "You stopped this response.",
+            var stoppedText = partial.Length > 0 ? $"{partial.ToString().Trim()} …\n\nYou stopped this response." : "You stopped this response.";
+            await SaveMessageAsync(conversation.Id, "assistant", stoppedText,
                 new AIMessageMetadata(Stopped: true, ElapsedMs: clock.ElapsedMilliseconds), CancellationToken.None);
             await AuditAsync(userId, "AI_REQUEST_STOPPED", correlationId, null, CancellationToken.None);
             throw;
@@ -348,8 +387,23 @@ public sealed class AIAgentService : IAIAgentService
             case "policy_search":
                 args["search"] = d.Search ?? (message.Length > 100 ? message[..100] : message);
                 break;
+            case "employee_directory":
+                if ((d.Employee ?? d.Search) is { } who) args["search"] = who;
+                if (d.Department is not null) args["department"] = d.Department;
+                break;
+            case "headcount":
+                if (d.Department is not null) args["department"] = d.Department;
+                break;
+            case "holidays":
+            case "on_leave":
+                // Calendar questions mean the whole period ("this month" = all of December, not 1st–today), and may look ahead.
+                (range, _) = await ResolveRangeAsync(d, d.Tool == "holidays" ? "upcoming" : "today", ct, wholePeriod: true);
+                args["start_date"] = range.Start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                args["end_date"] = range.End.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                if (d.Department is not null) args["department"] = d.Department;
+                break;
             default:
-                (range, note) = await ResolveRangeAsync(d, d.Tool == "department_summary" ? "this_month" : "today", ct);
+                (range, note) = await ResolveRangeAsync(d, d.Tool is "department_summary" or "employee_attendance" ? "this_month" : "today", ct);
                 args["start_date"] = range.Start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 args["end_date"] = range.End.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 if (d.Department is not null) args["department"] = d.Department;
@@ -360,30 +414,38 @@ public sealed class AIAgentService : IAIAgentService
     }
 
     /// <summary>Turns the model's period into dates. A single day without data falls back to the latest day with data.</summary>
-    private async Task<(DateRange Range, string? Note)> ResolveRangeAsync(RouterDecision d, string defaultPeriod, CancellationToken ct)
+    // wholePeriod: calendar questions (holidays, planned leave) - "this month" means the whole month, future periods
+    // are allowed and there is no fallback to the latest attendance day.
+    private async Task<(DateRange Range, string? Note)> ResolveRangeAsync(RouterDecision d, string defaultPeriod, CancellationToken ct,
+        bool wholePeriod = false)
     {
         var today = SriLankaTime.Today;
         var monday = today.AddDays(-(((int)today.DayOfWeek + 6) % 7));
         var firstOfMonth = new DateOnly(today.Year, today.Month, 1);
         var period = d.Period ?? (d.From is not null ? "dates" : defaultPeriod);
+        var upTo = (DateOnly last) => wholePeriod ? last : today;
 
         var (start, end) = period switch
         {
             "dates" when d.From is { } from => (from, d.To ?? from),
             "yesterday" => (today.AddDays(-1), today.AddDays(-1)),
-            "this_week" => (monday, today),
+            "this_week" => (monday, upTo(monday.AddDays(6))),
             "last_week" => (monday.AddDays(-7), monday.AddDays(-1)),
-            "this_month" => (firstOfMonth, today),
+            "next_week" => (monday.AddDays(7), monday.AddDays(13)),
+            "this_month" => (firstOfMonth, upTo(firstOfMonth.AddMonths(1).AddDays(-1))),
             "last_month" => (firstOfMonth.AddMonths(-1), firstOfMonth.AddDays(-1)),
+            "next_month" => (firstOfMonth.AddMonths(1), firstOfMonth.AddMonths(2).AddDays(-1)),
             "last_30_days" => (today.AddDays(-29), today),
-            "this_year" => (new DateOnly(today.Year, 1, 1), today),
+            "this_year" => (new DateOnly(today.Year, 1, 1), upTo(new DateOnly(today.Year, 12, 31))),
+            "next_year" => (new DateOnly(today.Year + 1, 1, 1), new DateOnly(today.Year + 1, 12, 31)),
+            "upcoming" => (today, today.AddDays(365)),
             _ => (today, today),
         };
         if (end < start) (start, end) = (end, start);
         if (end.DayNumber - start.DayNumber > 366) start = end.AddDays(-366);
 
         string? note = null;
-        if (start == end && !await _db.AttendanceRecords.AnyAsync(a => a.AttendanceDate == start, ct))
+        if (!wholePeriod && start == end && !await _db.AttendanceRecords.AnyAsync(a => a.AttendanceDate == start, ct))
         {
             var latest = await _db.AttendanceRecords.Where(a => a.AttendanceDate <= start)
                 .MaxAsync(a => (DateOnly?)a.AttendanceDate, ct);
@@ -524,6 +586,115 @@ public sealed class AIAgentService : IAIAgentService
             }
             case "policy_search":
                 return ComposePolicy(data, d.Search);
+            case "employee_attendance":
+            {
+                var candidates = Items(data, "candidates");
+                if (!data.TryGetProperty("employee", out var person) || person.ValueKind != JsonValueKind.Object)
+                {
+                    if (candidates.Count == 0)
+                        return ($"I couldn't find an employee called \"{d.Employee}\". Try their employee code (for example EMP0012) or check the spelling.", null, none);
+                    return ($"I found {candidates.Count} employees matching \"{d.Employee}\". Which one do you mean? You can reply with the employee code.",
+                        new AITable("Matching employees", ["Code", "Employee", "Department", "Job title"],
+                            candidates.Select(c => Row(Str(c, "employeeCode"), Str(c, "employeeName"), Str(c, "department"), Str(c, "designation"))).ToList(), null), none);
+                }
+                var name = $"{Str(person, "employeeName")} ({Str(person, "employeeCode")}, {Str(person, "department")})";
+                var rows = Items(data, "records");
+                var leave = Items(data, "leave");
+                if (rows.Count == 0)
+                    return (WithNote($"{name} has no attendance records {at}." + (leave.Count > 0 ? $" They had {leave.Count} approved leave period{Plural(leave.Count)} in that time." : "")), null, none);
+                var statuses = Items(data, "byStatus").Select(s => $"{Int(s, "count")} {Str(s, "status").ToLowerInvariant()}").ToList();
+                var list = statuses.Count > 1 ? string.Join(", ", statuses.Take(statuses.Count - 1)) + " and " + statuses[^1] : statuses[0];
+                var total = Int(data, "totalWorkMinutes");
+                var avg = Int(data, "averageWorkMinutes");
+                var text = $"Here's the attendance for {name} {at}: {rows.Count} day{Plural(rows.Count)} recorded — {list}."
+                    + (total > 0 ? $" They worked {Hours(total)} in total, about {Hours(avg)} a day on average." : "")
+                    + (leave.Count > 0 ? " Approved leave: " + string.Join(", ", leave.Select(l => $"{Str(l, "leaveType")} {Date(l, "startDate")}–{Date(l, "endDate")}")) + "." : "")
+                    + " Every day is listed in the table below.";
+                return (WithNote(text), new AITable($"{Str(person, "employeeName")} · {when}",
+                    ["Date", "Day", "In", "Out", "Worked", "Status", "Source"],
+                    rows.Select(r => Row(Date(r, "attendanceDate"), Weekday(r, "attendanceDate"), Time(r, "inTime"), Time(r, "outTime"),
+                        Int(r, "workMinutes") > 0 ? Hours(Int(r, "workMinutes")) : "—",
+                        Str(r, "status") + (Bool(r, "isSuspicious") ? " ⚠" : ""), Str(r, "source"))).ToList(),
+                    rows.Any(r => Bool(r, "isSuspicious")) ? "⚠ = flagged for HR to check" : null), none);
+            }
+            case "holidays":
+            {
+                var rows = Items(data, "holidays");
+                var span = range is null ? "" : PeriodText(range);
+                if (rows.Count == 0)
+                {
+                    var latest = Str(data, "latestHoliday");
+                    return ($"There are no holidays {span}."
+                        + (range is not null && latest != "—" && DateOnly.TryParse(latest, CultureInfo.InvariantCulture, out var l) && l < range.Start
+                            ? $" The holiday calendar currently only goes up to {Day(l)}, so HR may not have added the later dates yet." : ""), null, none);
+                }
+                string Item(JsonElement h) => $"{Str(h, "name")} ({HolidayDay(h)})";
+                IEnumerable<JsonElement> listed = d.Period == "upcoming" ? rows.Take(5) : rows;
+                var names = listed.Select(Item).ToList();
+                var list = names.Count > 1 ? string.Join(", ", names.Take(names.Count - 1)) + " and " + names[^1] : names[0];
+                var text = d.Period == "upcoming"
+                    ? $"The next holiday is {Item(rows[0])}." + (rows.Count > 1 ? $" After that: {string.Join(", ", rows.Skip(1).Take(4).Select(Item))}." : "")
+                    : rows.Count == 1
+                        ? $"There is 1 holiday {span}: {list}."
+                        : $"There are {rows.Count} holidays {span}: {list}.";
+                return (text, new AITable($"Holidays · {RangeText(range!)}", ["Date", "Day", "Holiday", "Type"],
+                    rows.Select(h => Row(Date(h, "holidayDate"), Weekday(h), Str(h, "name"), Str(h, "holidayType"))).ToList(), null), none);
+            }
+            case "employee_directory":
+            {
+                var rows = Items(data, "employees");
+                var who = Str(data, "search");
+                var dept = d.Department;
+                if (rows.Count == 0)
+                    return (who != "—" ? $"I couldn't find an employee matching \"{who}\". Try the employee code (for example EMP0012) or a different spelling."
+                        : "I couldn't find any employees for that.", null, none);
+                string text;
+                if (rows.Count == 1)
+                {
+                    var e = rows[0];
+                    var title = Str(e, "designation");
+                    var article = "aeiouAEIOU".Contains(title[0]) ? "an" : "a";
+                    text = $"{Str(e, "employeeName")} ({Str(e, "employeeCode")}) is {article} {title} in {Str(e, "department")}."
+                        + $" Email: {Str(e, "email")}, phone: {Str(e, "phoneNumber")}."
+                        + (Str(e, "manager") != "—" ? $" Reports to {Str(e, "manager")}." : "")
+                        + $" Joined on {Date(e, "dateOfJoining")} ({Str(e, "employmentType").ToLowerInvariant()}, {Str(e, "employmentStatus").ToLowerInvariant()}).";
+                }
+                else
+                {
+                    text = (who != "—" ? $"I found {rows.Count} employees matching \"{who}\"" : $"There are {rows.Count} employees")
+                        + (dept is not null ? $" in {Str(rows[0], "department")}" : "") + "."
+                        + (Bool(data, "limited") ? " Showing the first 50." : "") + " Here they are:";
+                }
+                return (text, new AITable("Employees", ["Code", "Employee", "Department", "Job title", "Email", "Phone", "Status"],
+                    rows.Select(e => Row(Str(e, "employeeCode"), Str(e, "employeeName"), Str(e, "department"), Str(e, "designation"),
+                        Str(e, "email"), Str(e, "phoneNumber"), Str(e, "employmentStatus"))).ToList(), null), none);
+            }
+            case "headcount":
+            {
+                var rows = Items(data, "departments");
+                var total = Int(data, "total");
+                if (total == 0) return ("I couldn't find any employees for that.", null, none);
+                var text = rows.Count == 1
+                    ? $"{Str(rows[0], "department")} has {total} employee{Plural(total)} ({Int(rows[0], "active")} active)."
+                    : $"The company has {total} employee{Plural(total)} ({Int(data, "active")} active) across {rows.Count} departments."
+                      + $" The largest is {Str(rows[0], "department")} with {Int(rows[0], "total")}.";
+                return (text, new AITable("Headcount", ["Department", "Total", "Active", "Permanent", "Contract", "Probation", "Intern"],
+                    rows.Select(r => Row(Str(r, "department"), Num(r, "total"), Num(r, "active"), Num(r, "permanent"),
+                        Num(r, "contract"), Num(r, "probation"), Num(r, "intern"))).ToList(), null), none);
+            }
+            case "on_leave":
+            {
+                var rows = Items(data, "records");
+                var span = range is null ? "" : PeriodText(range);
+                if (rows.Count == 0) return ($"Nobody has approved leave {span}.", null, none);
+                var people = rows.Select(r => Str(r, "employeeCode")).Distinct().Count();
+                var text = $"{people} employee{Plural(people)} {(people == 1 ? "has" : "have")} approved leave {span}."
+                    + (people <= 3 ? " " + string.Join(", ", rows.Select(r => Str(r, "employeeName")).Distinct()) + "." : "")
+                    + (Bool(data, "limited") ? " Showing the first 100." : "");
+                return (text, new AITable($"On leave · {RangeText(range!)}", ["Code", "Employee", "Department", "Leave type", "From", "To", "Days"],
+                    rows.Select(r => Row(Str(r, "employeeCode"), Str(r, "employeeName"), Str(r, "department"), Str(r, "leaveType"),
+                        Date(r, "startDate"), Date(r, "endDate"), Num(r, "totalDays"))).ToList(), null), none);
+            }
             default:
                 return ("The request was completed.", null, none);
         }
@@ -562,6 +733,36 @@ public sealed class AIAgentService : IAIAgentService
         return (answer, table, Array.Empty<AIReportReference>());
     }
 
+    /// <summary>Every data answer is written by the model, except a download link (nothing to explain).</summary>
+    private bool ShouldWrite(string tool) =>
+        !string.IsNullOrWhiteSpace(_options.WriterModel) && tool != "attendance_report";
+
+    private static readonly string[] ListWords = ["give me all", "show all", "show me all", "list all", "list of", "list the", "all records", "all attendance", "every record", "full list", "all the records"];
+
+    /// <summary>
+    /// "Give me all attendance for Dilani": the answer is the full table plus the checked summary. The writer would
+    /// only copy rows (slow, and where small models make mistakes), so it is skipped unless a question is also asked.
+    /// </summary>
+    private static bool AsksForFullList(string message)
+    {
+        var m = message.ToLowerInvariant();
+        string[] questionWords = ["?", "who", "why", "which", "how many", "how much", "was ", "were ", "did ", "most", "least", "best", "worst"];
+        return ListWords.Any(m.Contains) && !questionWords.Any(m.Contains);
+    }
+
+    /// <summary>"late arrivals, department Finance, employee Kasun" (what was looked up, for the writer).</summary>
+    private static string LookupText(RouterDecision d, string status)
+    {
+        var what = status.Replace("Checking ", "").Replace("Searching ", "").Replace("Looking up ", "")
+            .Replace("Reading ", "").Replace("Counting ", "").TrimEnd('.');
+        var parts = new List<string> { what };
+        if (d.Department is not null) parts.Add($"department \"{d.Department}\"");
+        if (d.Employee is not null) parts.Add($"employee \"{d.Employee}\"");
+        if (d.Status is not null) parts.Add($"status {d.Status}");
+        if (d.Search is not null) parts.Add($"search \"{d.Search}\"");
+        return string.Join(", ", parts);
+    }
+
     private static bool IsStaff(ClaimsPrincipal user) =>
         user.Claims.Any(c => c.Type == ClaimTypes.Role && Policies.HrStaffRoles.Contains(c.Value));
 
@@ -575,7 +776,11 @@ public sealed class AIAgentService : IAIAgentService
             text.Append("• Who was late in Finance last week?\n");
             text.Append("• How was attendance this month?\n");
             text.Append("• Show pending leave requests.\n");
+            text.Append("• Who is on leave today?\n");
+            text.Append("• How many employees are in IT?\n");
+            text.Append("• What is EMP0012's phone number?\n");
         }
+        text.Append("• What holidays are there this month?\n");
         text.Append("• How many leave days do I have left?\n");
         text.Append("• What does the annual leave policy say?");
         return text.ToString();
@@ -585,7 +790,7 @@ public sealed class AIAgentService : IAIAgentService
     private static string FriendlyError(string? error, ClaimsPrincipal user) => error switch
     {
         "You are not authorized to use this operation." =>
-            "Sorry, that information is only available to HR staff. I can help you with your own leave balance, your leave requests and HR policies.",
+            "Sorry, that information is only available to HR staff. I can help you with your own leave balance, your leave requests, holidays and HR policies.",
         "No employee identity is linked to this account." =>
             "Your account isn't linked to an employee record, so there's no personal leave balance to show. Try signing in with your employee account.",
         "The requested department was not found." =>
@@ -619,10 +824,10 @@ public sealed class AIAgentService : IAIAgentService
             : "—";
 
     private static int Int(JsonElement e, string name) =>
-        e.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) ? n : 0;
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : 0;
 
     private static decimal Dec(JsonElement e, string name) =>
-        e.TryGetProperty(name, out var v) && v.TryGetDecimal(out var n) ? n : 0;
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDecimal(out var n) ? n : 0;
 
     private static string Num(JsonElement e, string name) => Dec(e, name).ToString("0.#", En);
 
@@ -700,7 +905,27 @@ public sealed class AIAgentService : IAIAgentService
         : r.Start.Year == r.End.Year ? $"{r.Start.ToString("d MMM", En)} – {Day(r.End)}"
         : $"{Day(r.Start)} – {Day(r.End)}";
 
+    /// <summary>"in December 2026", "in 2026", "on 9 Dec 2026" or "from 7–13 Dec 2026", for calendar answers.</summary>
+    private static string PeriodText(DateRange r)
+    {
+        if (r.Start == r.End) return $"on {Day(r.Start)}";
+        if (r.Start.Day == 1 && r.End == r.Start.AddMonths(1).AddDays(-1))
+            return $"in {r.Start.ToString("MMMM yyyy", En)}";
+        if (r.Start is { Month: 1, Day: 1 } && r.End == new DateOnly(r.Start.Year, 12, 31)) return $"in {r.Start.Year}";
+        return $"from {RangeText(r)}";
+    }
+
+    private static string Weekday(JsonElement h, string name = "holidayDate") =>
+        DateOnly.TryParse(Str(h, name), CultureInfo.InvariantCulture, out var d) ? d.ToString("dddd", En) : "—";
+
+    /// <summary>"Wednesday 23 Dec".</summary>
+    private static string HolidayDay(JsonElement h) =>
+        DateOnly.TryParse(Str(h, "holidayDate"), CultureInfo.InvariantCulture, out var d) ? d.ToString("dddd d MMM", En) : "—";
+
     private static string Plural(int n) => n == 1 ? "" : "s";
+
+    /// <summary>"8h 15m".</summary>
+    private static string Hours(int minutes) => minutes % 60 == 0 ? $"{minutes / 60}h" : $"{minutes / 60}h {minutes % 60:00}m";
 
     private static int CountOf(string text, string word)
     {

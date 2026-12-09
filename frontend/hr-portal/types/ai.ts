@@ -77,6 +77,10 @@ export interface AIStoredMessage {
 /** One line of the POST /api/ai/chat/stream response (newline-delimited JSON). */
 export type AIStreamEvent =
   | { type: 'status'; text: string }
+  /** The next few words of the answer while the model is still writing it. */
+  | { type: 'delta'; text: string }
+  /** The live text failed the server's checks: clear it (the checked answer follows in the result). */
+  | { type: 'reset' }
   | { type: 'result'; data: AIChatResponse }
   | { type: 'error'; text: string }
 

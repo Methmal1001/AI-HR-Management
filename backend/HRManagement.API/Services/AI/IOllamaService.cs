@@ -14,6 +14,16 @@ public interface IOllamaService
     /// </summary>
     Task<OllamaCompletion> CompleteJsonAsync(string systemPrompt, string userMessage, object jsonSchema, int maxTokens, CancellationToken ct);
 
+    /// <summary>
+    /// A streaming chat call with any model: <paramref name="onDelta"/> receives the text as it is written.
+    /// Content holds the whole text at the end (also when the call stopped early with an error, if any text came).
+    /// </summary>
+    Task<OllamaCompletion> StreamChatAsync(string model, string systemPrompt, string userMessage, int maxTokens,
+        Func<string, Task> onDelta, CancellationToken ct);
+
     Task<bool> IsAvailableAsync(CancellationToken ct);
     Task<bool> IsModelAvailableAsync(CancellationToken ct);
+
+    /// <summary>Whether a given model is downloaded in Ollama.</summary>
+    Task<bool> IsModelAvailableAsync(string model, CancellationToken ct);
 }

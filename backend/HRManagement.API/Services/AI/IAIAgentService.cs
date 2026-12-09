@@ -7,7 +7,7 @@ public interface IAIAgentService
 {
     /// <summary>Answers one question. <paramref name="progress"/> (optional) receives short status texts while it runs.</summary>
     Task<AIChatResponse> ChatAsync(string message, ClaimsPrincipal user, string? conversationId,
-        Func<string, Task>? progress, CancellationToken ct);
+        Func<string, Task>? progress, CancellationToken ct, Func<string, Task>? answerDelta = null);
 
     /// <summary>Carries out a change the assistant prepared (only the user who asked can confirm it, within 15 minutes).</summary>
     Task<AIChatResponse> ConfirmActionAsync(string actionId, ClaimsPrincipal user, CancellationToken ct);

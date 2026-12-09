@@ -128,11 +128,18 @@ Role policies (`Authorization/Policies.cs`):
 No session returns 401, a missing role returns 403. The Nuxt portal calls the API through its own `/api` proxy,
 so the cookie stays first-party. Finer rules (e.g. payroll only for HR Manager) are a later step.
 
-## AI HR Assistant (Ollama, CPU-friendly)
+## AI HR Assistant (local Ollama only, free, CPU-friendly)
+
+Everything runs on this PC with free local models; no data leaves the network. Two models are needed:
+
+```powershell
+ollama pull llama3.1:8b   # planner: understands the question and picks the lookup
+ollama pull qwen2.5:3b    # writer: reads the database rows and writes the answer
+```
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/ai/chat/stream` | ask a question; newline-delimited JSON: `status` lines, then one `result` line (used by the portal) |
+| POST | `/api/ai/chat/stream` | ask a question; newline-delimited JSON: `status` lines, `delta` lines (the answer as it is written), an optional `reset` (written text rejected), then one `result` line (used by the portal) |
 | POST | `/api/ai/chat` | same, single JSON response |
 | POST | `/api/ai/chat/clear` · GET `/api/ai/health` · `/api/ai/capabilities` · `/api/ai/reports/{id}` | clear history, status, Excel download |
 | POST | `/api/ai/actions/{id}/confirm` · `/api/ai/actions/{id}/cancel` | carry out / cancel a change the assistant prepared (only the user who asked, within 15 min) |
@@ -140,13 +147,22 @@ so the cookie stays first-party. Finer rules (e.g. payroll only for HR Manager) 
 
 How a question is answered (`Services/AI`):
 
-1. **One model call** (`AIQuestionRouter`): the model only turns the question into a short JSON command such as
-   `{"tool":"early_arrivals","period":"today"}` (Ollama structured output, about 10–30 tokens).
+1. **Plan** (`AIQuestionRouter`, model `Model`): the planner turns the question into a short JSON command such as
+   `{"tool":"employee_attendance","period":"this_month","employee":"Dilani"}` (Ollama structured output, 10–30 tokens).
    The system prompt is a constant, so Ollama keeps it in its prompt cache and reads only the new question.
+   Tools: attendance summary / early / late / missing / per department / per employee, Excel report, own leave
+   balance, leave applications, who is on leave, holidays, employee directory, headcount, policy search, add attendance.
 2. The backend turns the period into real dates. A single day without data (e.g. "today" before the device sync)
    falls back to the latest day with data and says so.
-3. The approved, role-checked tool runs (`AIToolRegistry`), and the backend writes the answer sentence and a
-   formatted table itself (`AIAgentService.Compose`). There is no second model call and no raw data goes to the model.
+3. **Read**: the approved, role-checked tool runs (`AIToolRegistry`). The backend also writes a checked summary
+   sentence and the formatted table (`AIAgentService.Compose`).
+4. **Answer** (`AIAnswerWriter`, model `WriterModel`): the rows become compact FACTS (at most `FactsMaxChars`), with
+   pre-calculated highest / lowest / earliest / most recent / totals / counts, so the small model only has to read
+   them. The writer answers the actual question in its own words, streamed word by word to the page.
+   Before it is saved the answer is checked; it is replaced by the checked summary when it was cut off, copied rows
+   one by one, or contains a number that is not in the data. He/she is rewritten as they/their (no gender guessing).
+   The writer is skipped when there are no rows (nothing found, draft policy, ambiguous name) and for plain
+   "give me all …" requests, where the summary plus the full table is the answer.
    Policies are quoted only when approved; matching drafts are named, not quoted.
 
    Greetings, thanks, small talk and "how do I use you" questions get a short friendly reply written by the model
@@ -161,10 +177,14 @@ How a question is answered (`Services/AI`):
    **Stop**: the page aborts the request; the API cancels the Ollama call and stores "You stopped this response."
    in the history.
 
-`AIWarmUpService` loads the model and fills the prompt cache when the API starts and after midnight.
-Ollama settings (`appsettings.json` → `Ollama`): `KeepAlive` (`-1` = keep the model loaded), `ContextSize` (keep it
+`AIWarmUpService` loads both models and fills their prompt caches when the API starts and after midnight. The planner
+and writer are different models on purpose: each loaded model keeps its own prompt cache, so neither pushes the
+other's instructions out.
+Ollama settings (`appsettings.json` → `Ollama`): `Model` (planner), `WriterModel` (empty = template answers only,
+fastest), `WriterMaxTokens`, `FactsMaxChars`, `KeepAlive` (`-1` = keep the models loaded), `ContextSize` (keep it
 constant, or Ollama reloads the model), `RouterMaxTokens`, `WarmUpOnStartup`, `TimeoutSeconds`.
 
-Measured on this PC (Intel i5-7500, 4 cores, no GPU, `llama3.1:8b`): about 2–6 s per data question and 8–12 s per
-chat reply after warm-up, about 45 s for the warm-up itself. Ollama answers one question at a time on a CPU, so concurrent users queue.
-Changing the router prompt invalidates the cache once (the next warm-up refills it).
+Measured on this PC (Intel i5-7500, 4 cores, no GPU, 20 GB RAM): planning 4–10 s, writing 3–15 s, so a written answer
+takes about 10–30 s and its first words appear after about 9–20 s; "give me all …" and chat replies about 10 s.
+`qwen2.5:3b` writes about 2.5× faster than `llama3.1:8b` (13 s vs 44 s for the same answer). Ollama answers one
+question at a time on a CPU, so concurrent users queue. Changing a prompt invalidates its cache once.

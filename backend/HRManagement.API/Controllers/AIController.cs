@@ -38,7 +38,8 @@ public sealed class AIController : ControllerBase
 
     /// <summary>
     /// Same as <c>POST /api/ai/chat</c>, but streams newline-delimited JSON so the page can show progress:
-    /// <c>{"type":"status","text":"..."}</c> lines, then one <c>{"type":"result","data":{...}}</c> line.
+    /// <c>{"type":"status","text":"..."}</c> lines, <c>{"type":"delta","text":"..."}</c> lines with the answer as the
+    /// model writes it, then one <c>{"type":"result","data":{...}}</c> line.
     /// </summary>
     [HttpPost("chat/stream")]
     [Produces("application/x-ndjson")]
@@ -63,7 +64,11 @@ public sealed class AIController : ControllerBase
 
         try
         {
-            var result = await _agent.ChatAsync(message, User, request.ConversationId, text => Send(new { type = "status", text }), ct);
+            var result = await _agent.ChatAsync(message, User, request.ConversationId,
+                text => Send(new { type = "status", text }), ct,
+                text => text == AIAnswerWriter.ResetDraft
+                    ? Send(new { type = "reset" })
+                    : Send(new { type = "delta", text }));
             await Send(new { type = "result", data = result });
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

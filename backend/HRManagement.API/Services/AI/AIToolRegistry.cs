@@ -55,7 +55,8 @@ public sealed class AIToolRegistry : IAIToolRegistry
         {
             "GetAttendanceSummary", "GetEmployeesWithEarlyArrival", "GetLateArrivalEmployees",
             "GetMissingAttendanceRecords", "GetMyLeaveBalance", "GetLeaveApplicationStatus",
-            "SearchHRPolicies", "GenerateAttendanceExcelReport", "GetDepartmentSummary"
+            "SearchHRPolicies", "GenerateAttendanceExcelReport", "GetDepartmentSummary",
+            "GetHolidays", "GetEmployeeDirectory", "GetHeadcount", "GetEmployeesOnLeave", "GetEmployeeAttendance"
         };
         if (!fixedToolNames.Contains(toolName))
         {
@@ -76,6 +77,11 @@ public sealed class AIToolRegistry : IAIToolRegistry
                 "SearchHRPolicies" => await SearchPoliciesAsync(arguments, ct),
                 "GenerateAttendanceExcelReport" => await GenerateReportAsync(arguments, user, ct),
                 "GetDepartmentSummary" => await GetDepartmentSummaryAsync(arguments, user, ct),
+                "GetHolidays" => await GetHolidaysAsync(arguments, ct),
+                "GetEmployeeDirectory" => await GetEmployeeDirectoryAsync(arguments, user, ct),
+                "GetHeadcount" => await GetHeadcountAsync(arguments, user, ct),
+                "GetEmployeesOnLeave" => await GetEmployeesOnLeaveAsync(arguments, user, ct),
+                "GetEmployeeAttendance" => await GetEmployeeAttendanceAsync(arguments, user, ct),
                 _ => new AIToolResult(toolName, false, null, "This operation is not available.")
             };
             await AuditToolAsync(user, toolName, result.Success, result.Error, ct);
@@ -165,13 +171,7 @@ public sealed class AIToolRegistry : IAIToolRegistry
             .Where(a => a.AttendanceDate >= start && a.AttendanceDate <= end &&
                         a.InTime != null && a.InTime.Value < cutoff);
         if (departmentId is { } id) query = query.Where(a => a.Employee.DepartmentId == id);
-        if (arguments.TryGetProperty("employee", out var employeeElement))
-        {
-            var term = employeeElement.GetString()?.Trim();
-            if (!string.IsNullOrWhiteSpace(term))
-                query = query.Where(a => a.Employee.EmployeeCode.Contains(term) ||
-                                         a.Employee.FirstName.Contains(term) || a.Employee.LastName.Contains(term));
-        }
+        query = ForEmployee(query, arguments);
 
         var max = Math.Clamp(_options?.MaxRecordCount ?? 100, 1, 100);
         var rows = await query.OrderBy(a => a.AttendanceDate).ThenBy(a => a.InTime)
@@ -205,6 +205,7 @@ public sealed class AIToolRegistry : IAIToolRegistry
             .Where(a => a.AttendanceDate >= start && a.AttendanceDate <= end &&
                         a.AttendanceStatus.Code == "LATE");
         if (departmentId is { } id) query = query.Where(a => a.Employee.DepartmentId == id);
+        query = ForEmployee(query, arguments);
         var max = Math.Clamp(_options?.MaxRecordCount ?? 100, 1, 100);
         var rows = await query.OrderBy(a => a.AttendanceDate).ThenBy(a => a.Employee.EmployeeCode).Take(max)
             .Select(a => new
@@ -237,6 +238,7 @@ public sealed class AIToolRegistry : IAIToolRegistry
                         (a.InTime == null || a.OutTime == null ||
                          a.AttendanceStatus.Code == "MISSING_IN" || a.AttendanceStatus.Code == "MISSING_OUT"));
         if (departmentId is { } id) query = query.Where(a => a.Employee.DepartmentId == id);
+        query = ForEmployee(query, arguments);
         var max = Math.Clamp(_options?.MaxRecordCount ?? 100, 1, 100);
         var rows = await query.OrderBy(a => a.AttendanceDate).Take(max).Select(a => new
         {
@@ -320,9 +322,17 @@ public sealed class AIToolRegistry : IAIToolRegistry
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(5).ToList();
         if (words.Count == 0) words = [term];
 
-        var matching = _db.HRPolicies.AsNoTracking();
-        foreach (var word in words)
-            matching = matching.Where(p => p.Title.Contains(word) || p.PolicyCode.Contains(word) || p.Content.Contains(word));
+        // Most specific first: all keywords; if nothing matches, drop the last keyword and try again
+        // ("annual leave carry forward" still finds the Annual Leave policy when it never says "carry forward").
+        IQueryable<HRPolicy> matching = _db.HRPolicies.AsNoTracking().Where(p => false);
+        for (var take = words.Count; take >= 1; take--)
+        {
+            var candidate = _db.HRPolicies.AsNoTracking();
+            foreach (var word in words.Take(take))
+                candidate = candidate.Where(p => p.Title.Contains(word) || p.PolicyCode.Contains(word) || p.Content.Contains(word));
+            matching = candidate;
+            if (await candidate.AnyAsync(ct)) break;
+        }
 
         var rows = await matching.Where(p => p.ApprovalStatus == "Approved")
             .OrderByDescending(p => p.Title.Contains(words[0])).ThenBy(p => p.PolicyCode).Take(20)
@@ -431,6 +441,194 @@ public sealed class AIToolRegistry : IAIToolRegistry
             end,
             departments = rows
         }, null);
+    }
+
+    /// <summary>Company holidays in a date range. Holidays are not personal data, so every signed-in user may see them.</summary>
+    private async Task<AIToolResult> GetHolidaysAsync(JsonElement arguments, CancellationToken ct)
+    {
+        var (start, end) = ParseRange(arguments);
+        var rows = await _db.Holidays.AsNoTracking()
+            .Where(h => h.HolidayDate >= start && h.HolidayDate <= end)
+            .OrderBy(h => h.HolidayDate)
+            .Select(h => new { h.Name, h.HolidayDate, h.HolidayType, h.Description })
+            .Take(100).ToListAsync(ct);
+        var latest = rows.Count == 0 ? await _db.Holidays.MaxAsync(h => (DateOnly?)h.HolidayDate, ct) : null;
+        return new AIToolResult("GetHolidays", true, new { count = rows.Count, holidays = rows, latestHoliday = latest }, null);
+    }
+
+    /// <summary>Employee contact and job details for HR staff. Salary, address and date of birth are never returned.</summary>
+    private async Task<AIToolResult> GetEmployeeDirectoryAsync(JsonElement arguments, ClaimsPrincipal user, CancellationToken ct)
+    {
+        if (!CanReadAttendance(user)) return Unauthorized(user, "GetEmployeeDirectory");
+        var departmentId = await RequiredDepartmentIdAsync(arguments, ct);
+        var search = arguments.TryGetProperty("search", out var s) ? s.GetString()?.Trim() : null;
+
+        var query = _db.Employees.AsNoTracking();
+        if (departmentId is not null) query = query.Where(e => e.DepartmentId == departmentId);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            foreach (var word in search.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(3))
+                query = query.Where(e => e.EmployeeCode.Contains(word) || e.FirstName.Contains(word) ||
+                    e.LastName.Contains(word) || e.Email.Contains(word) || e.Designation.Title.Contains(word));
+        }
+        var rows = await query.OrderBy(e => e.EmployeeCode).Take(50).Select(e => new
+        {
+            e.EmployeeCode,
+            EmployeeName = e.FirstName + " " + e.LastName,
+            Department = e.Department.Name,
+            Designation = e.Designation.Title,
+            e.Email,
+            e.PhoneNumber,
+            e.EmploymentType,
+            e.EmploymentStatus,
+            e.DateOfJoining,
+            e.WorkLocation,
+            Shift = e.Shift.Name,
+            Manager = e.ReportingManager == null ? null : e.ReportingManager.FirstName + " " + e.ReportingManager.LastName
+        }).ToListAsync(ct);
+        return new AIToolResult("GetEmployeeDirectory", true, new { search, count = rows.Count, limited = rows.Count == 50, employees = rows }, null);
+    }
+
+    /// <summary>Number of employees per department (and by employment type) for HR staff.</summary>
+    private async Task<AIToolResult> GetHeadcountAsync(JsonElement arguments, ClaimsPrincipal user, CancellationToken ct)
+    {
+        if (!CanReadAttendance(user)) return Unauthorized(user, "GetHeadcount");
+        var departmentId = await RequiredDepartmentIdAsync(arguments, ct);
+        var employees = _db.Employees.AsNoTracking();
+        if (departmentId is not null) employees = employees.Where(e => e.DepartmentId == departmentId);
+        var departments = await employees.GroupBy(e => e.Department.Name).Select(g => new
+        {
+            Department = g.Key,
+            Total = g.Count(),
+            Active = g.Count(e => e.EmploymentStatus == "Active"),
+            Permanent = g.Count(e => e.EmploymentType == "Permanent"),
+            Contract = g.Count(e => e.EmploymentType == "Contract"),
+            Probation = g.Count(e => e.EmploymentType == "Probation"),
+            Intern = g.Count(e => e.EmploymentType == "Intern")
+        }).OrderByDescending(d => d.Total).ToListAsync(ct);
+        return new AIToolResult("GetHeadcount", true, new
+        {
+            total = departments.Sum(d => d.Total),
+            active = departments.Sum(d => d.Active),
+            permanent = departments.Sum(d => d.Permanent),
+            contract = departments.Sum(d => d.Contract),
+            probation = departments.Sum(d => d.Probation),
+            intern = departments.Sum(d => d.Intern),
+            departments
+        }, null);
+    }
+
+    /// <summary>Approved leave that overlaps the date range, for HR staff.</summary>
+    private async Task<AIToolResult> GetEmployeesOnLeaveAsync(JsonElement arguments, ClaimsPrincipal user, CancellationToken ct)
+    {
+        if (!CanReadAttendance(user)) return Unauthorized(user, "GetEmployeesOnLeave");
+        var (start, end) = ParseRange(arguments);
+        var departmentId = await RequiredDepartmentIdAsync(arguments, ct);
+        var query = _db.LeaveApplications.AsNoTracking()
+            .Where(a => a.Status == "Approved" && a.StartDate <= end && a.EndDate >= start);
+        if (departmentId is not null) query = query.Where(a => a.Employee.DepartmentId == departmentId);
+        var rows = await query.OrderBy(a => a.StartDate).ThenBy(a => a.Employee.EmployeeCode).Take(100).Select(a => new
+        {
+            a.Employee.EmployeeCode,
+            EmployeeName = a.Employee.FirstName + " " + a.Employee.LastName,
+            Department = a.Employee.Department.Name,
+            LeaveType = a.LeaveType.Name,
+            a.StartDate,
+            a.EndDate,
+            a.TotalDays
+        }).ToListAsync(ct);
+        return new AIToolResult("GetEmployeesOnLeave", true, new { count = rows.Count, limited = rows.Count == 100, records = rows }, null);
+    }
+
+    /// <summary>Optional "employee" filter (code or name; every word must match the code, first or last name).</summary>
+    private static IQueryable<AttendanceRecord> ForEmployee(IQueryable<AttendanceRecord> query, JsonElement arguments)
+    {
+        foreach (var word in EmployeeWords(arguments))
+            query = query.Where(a => a.Employee.EmployeeCode.Contains(word) ||
+                                     a.Employee.FirstName.Contains(word) || a.Employee.LastName.Contains(word));
+        return query;
+    }
+
+    private static string[] EmployeeWords(JsonElement arguments) =>
+        arguments.TryGetProperty("employee", out var e) && e.GetString() is { } s
+            ? s.Split([' ', ',', '.', '\''], StringSplitOptions.RemoveEmptyEntries).Where(w => w.Length > 1).Take(3).ToArray()
+            : [];
+
+    /// <summary>
+    /// One employee's day-by-day attendance with totals. When the name matches several people, they are listed so the
+    /// user can say which one; nothing is guessed.
+    /// </summary>
+    private async Task<AIToolResult> GetEmployeeAttendanceAsync(JsonElement arguments, ClaimsPrincipal user, CancellationToken ct)
+    {
+        if (!CanReadAttendance(user)) return Unauthorized(user, "GetEmployeeAttendance");
+        var (start, end) = ParseRange(arguments);
+        var words = EmployeeWords(arguments);
+        if (words.Length == 0) throw new ArgumentException("Please tell me which employee (name or employee code).");
+
+        var people = _db.Employees.AsNoTracking();
+        foreach (var word in words)
+            people = people.Where(e => e.EmployeeCode.Contains(word) || e.FirstName.Contains(word) || e.LastName.Contains(word));
+        var matches = await people.OrderBy(e => e.EmployeeCode).Take(10).Select(e => new
+        {
+            e.Id,
+            e.EmployeeCode,
+            EmployeeName = e.FirstName + " " + e.LastName,
+            Department = e.Department.Name,
+            Designation = e.Designation.Title
+        }).ToListAsync(ct);
+        // An exact code always wins ("EMP0012" also "contains" in EMP00120 etc.).
+        var exact = matches.Where(m => words.Any(w => m.EmployeeCode.Equals(w, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (exact.Count == 1) matches = exact;
+        if (matches.Count != 1)
+            return new AIToolResult("GetEmployeeAttendance", true, new { start, end, employee = (object?)null, candidates = matches, records = Array.Empty<object>() }, null);
+
+        var person = matches[0];
+        var records = await _db.AttendanceRecords.AsNoTracking()
+            .Where(a => a.EmployeeId == person.Id && a.AttendanceDate >= start && a.AttendanceDate <= end)
+            .OrderBy(a => a.AttendanceDate).Take(370)
+            .Select(a => new
+            {
+                a.AttendanceDate,
+                a.InTime,
+                a.OutTime,
+                a.WorkMinutes,
+                StatusCode = a.AttendanceStatus.Code,
+                Status = a.AttendanceStatus.Name,
+                Shift = a.Shift.Name,
+                a.Source,
+                a.IsSuspicious,
+                a.Remarks
+            }).ToListAsync(ct);
+        var leave = await _db.LeaveApplications.AsNoTracking()
+            .Where(l => l.EmployeeId == person.Id && l.Status == "Approved" && l.StartDate <= end && l.EndDate >= start)
+            .OrderBy(l => l.StartDate)
+            .Select(l => new { LeaveType = l.LeaveType.Name, l.StartDate, l.EndDate, l.TotalDays }).ToListAsync(ct);
+        var byStatus = records.GroupBy(r => r.Status).Select(g => new { Status = g.Key, Count = g.Count() })
+            .OrderByDescending(s => s.Count).ToList();
+        var worked = records.Where(r => r.WorkMinutes is > 0).Select(r => r.WorkMinutes!.Value).ToList();
+        return new AIToolResult("GetEmployeeAttendance", true, new
+        {
+            start,
+            end,
+            employee = new { person.EmployeeCode, person.EmployeeName, person.Department, person.Designation },
+            candidates = Array.Empty<object>(),
+            count = records.Count,
+            byStatus,
+            totalWorkMinutes = worked.Sum(),
+            averageWorkMinutes = worked.Count == 0 ? 0 : (int)worked.Average(),
+            records,
+            leave
+        }, null);
+    }
+
+    /// <summary>Department filter that must match when given (a typo must not silently return the whole company).</summary>
+    private async Task<int?> RequiredDepartmentIdAsync(JsonElement arguments, CancellationToken ct)
+    {
+        var id = await DepartmentIdAsync(arguments, ct);
+        var given = arguments.TryGetProperty("department", out var dep) && !string.IsNullOrWhiteSpace(dep.GetString()) &&
+            !new[] { "all", "all departments", "company" }.Contains(dep.GetString()!.Trim(), StringComparer.OrdinalIgnoreCase);
+        if (given && id is null) throw new ArgumentException("The requested department was not found.");
+        return id;
     }
 
     private AIToolResult Unauthorized(ClaimsPrincipal user, string toolName)

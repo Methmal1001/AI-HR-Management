@@ -54,5 +54,17 @@ public sealed class AIWarmUpService : BackgroundService
         var result = await ollama.CompleteJsonAsync(
             AIQuestionRouter.SystemPrompt(SriLankaTime.Today), "hello", AIQuestionRouter.Schema(), 8, ct);
         _logger.LogInformation("AI warm-up {Outcome} in {Seconds:N1}s", result.Success ? "finished" : "failed", result.Timings?.TotalSeconds ?? 0);
+
+        // The answer writer is a second model with its own prompt cache.
+        if (string.IsNullOrWhiteSpace(_options.WriterModel)) return;
+        if (!await ollama.IsModelAvailableAsync(_options.WriterModel, ct))
+        {
+            _logger.LogWarning("AI writer model {Model} is not downloaded (run: ollama pull {Model}); answers use templates", _options.WriterModel, _options.WriterModel);
+            return;
+        }
+        var writer = await ollama.StreamChatAsync(_options.WriterModel, AIAnswerWriter.SystemPrompt,
+            "FACTS\nSummary: warm-up.\n\nQUESTION: ready?", 4, _ => Task.CompletedTask, ct);
+        _logger.LogInformation("AI writer warm-up ({Model}) {Outcome} in {Seconds:N1}s", _options.WriterModel,
+            writer.Success ? "finished" : "failed", writer.Timings?.TotalSeconds ?? 0);
     }
 }

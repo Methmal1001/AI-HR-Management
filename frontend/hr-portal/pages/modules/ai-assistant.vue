@@ -33,6 +33,8 @@ const showHistory = ref(false)
 const input = ref('')
 const loading = ref(false)
 const status = ref('')
+/** The answer as the model writes it (shown live, replaced by the saved answer when it finishes). */
+const draft = ref('')
 const elapsed = ref(0)
 const busyAction = ref<string | null>(null)
 const health = ref<AIHealthResponse | null>(null)
@@ -185,6 +187,8 @@ async function askStream(value: string, signal: AbortSignal): Promise<AIChatResp
       if (!line) continue
       const event = JSON.parse(line) as AIStreamEvent
       if (event.type === 'status') status.value = event.text
+      else if (event.type === 'delta') { draft.value += event.text; void scrollToLatest() }
+      else if (event.type === 'reset') draft.value = ''
       else if (event.type === 'error') throw new Error(event.text)
       else return event.data
     }
@@ -195,6 +199,7 @@ async function askStream(value: string, signal: AbortSignal): Promise<AIChatResp
 async function submit(value: string) {
   loading.value = true
   status.value = 'Sending your question...'
+  draft.value = ''
   controller = new AbortController()
   const started = Date.now()
   elapsed.value = 0
@@ -217,7 +222,14 @@ async function submit(value: string) {
     if (isNew || conversations.value[0]?.id !== response.conversationId) void loadConversations()
   } catch (err: unknown) {
     if (controller?.signal.aborted) {
-      messages.value.push({ key: newKey(), role: 'assistant', content: 'You stopped this response.', timestamp: new Date(), stopped: true })
+      const partial = draft.value.trim()
+      messages.value.push({
+        key: newKey(),
+        role: 'assistant',
+        content: partial ? `${partial} …\n\nYou stopped this response.` : 'You stopped this response.',
+        timestamp: new Date(),
+        stopped: true,
+      })
     } else {
       messages.value.push({
         key: newKey(),
@@ -232,6 +244,7 @@ async function submit(value: string) {
     controller = null
     loading.value = false
     status.value = ''
+    draft.value = ''
     await scrollToLatest()
   }
 }
@@ -491,7 +504,8 @@ function toolLabel(result: AIToolResult) {
             <button v-if="message.error" class="btn-secondary ml-0 mt-2 sm:ml-2" @click="retry">Retry</button>
           </div>
 
-          <div v-if="loading" class="flex justify-start">
+          <div v-if="loading" class="flex flex-col items-start gap-2">
+            <div v-if="draft" class="max-w-[85%] whitespace-pre-wrap rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm leading-relaxed text-slate-800">{{ draft }}<span class="ml-0.5 inline-block h-4 w-1.5 animate-pulse bg-brand-500 align-text-bottom" /></div>
             <div class="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500">
               <span class="flex gap-1">
                 <span class="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-500" />

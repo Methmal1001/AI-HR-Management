@@ -120,7 +120,83 @@ public sealed class OllamaService : IOllamaService
         catch { return false; }
     }
 
-    public async Task<bool> IsModelAvailableAsync(CancellationToken ct)
+    public async Task<OllamaCompletion> StreamChatAsync(string model, string systemPrompt, string userMessage, int maxTokens,
+        Func<string, Task> onDelta, CancellationToken ct)
+    {
+        var text = new System.Text.StringBuilder();
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
+            var payload = new
+            {
+                model,
+                stream = true,
+                keep_alive = KeepAlive(),
+                options = new
+                {
+                    temperature = 0,
+                    num_ctx = _options.ContextSize,
+                    num_predict = maxTokens,
+                },
+                messages = new object[]
+                {
+                    new { role = "system", content = systemPrompt },
+                    new { role = "user", content = userMessage },
+                },
+            };
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, _options.ChatEndpoint) { Content = JsonContent.Create(payload) };
+            using var response = await Client().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Ollama stream ({Model}) failed with status {Status}", model, (int)response.StatusCode);
+                return new OllamaCompletion(false, null, "The AI service is temporarily unavailable.");
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+            using var reader = new StreamReader(stream);
+            OllamaTimings? timings = null;
+            while (await reader.ReadLineAsync(timeout.Token) is { } line)
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                using var json = JsonDocument.Parse(line);
+                var root = json.RootElement;
+                if (root.TryGetProperty("error", out var error))
+                    return new OllamaCompletion(false, text.Length > 0 ? text.ToString() : null, error.GetString());
+                if (root.TryGetProperty("message", out var message) && message.TryGetProperty("content", out var c) &&
+                    c.GetString() is { Length: > 0 } piece)
+                {
+                    text.Append(piece);
+                    await onDelta(piece);
+                }
+                if (root.TryGetProperty("done", out var done) && done.GetBoolean()) timings = ReadTimings(root);
+            }
+            if (timings is not null)
+                _logger.LogInformation(
+                    "Ollama {Model}: {PromptTokens} prompt tokens in {PromptSeconds:N1}s, {OutputTokens} output tokens in {OutputSeconds:N1}s, total {TotalSeconds:N1}s",
+                    model, timings.PromptTokens, timings.PromptSeconds, timings.OutputTokens, timings.OutputSeconds, timings.TotalSeconds);
+            return new OllamaCompletion(true, text.ToString(), null, timings);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            _logger.LogWarning("Ollama stream ({Model}) timed out after {Seconds}s", model, _options.TimeoutSeconds);
+            return new OllamaCompletion(false, text.Length > 0 ? text.ToString() : null, "The AI service took too long to respond.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Ollama stream ({Model}) failed", model);
+            return new OllamaCompletion(false, text.Length > 0 ? text.ToString() : null, "The AI service is temporarily unavailable.");
+        }
+    }
+
+    public Task<bool> IsModelAvailableAsync(CancellationToken ct) => IsModelAvailableAsync(_options.Model, ct);
+
+    public async Task<bool> IsModelAvailableAsync(string modelName, CancellationToken ct)
     {
         try
         {
@@ -133,7 +209,8 @@ public sealed class OllamaService : IOllamaService
             foreach (var model in models.EnumerateArray())
             {
                 var name = model.TryGetProperty("name", out var nameElement) ? nameElement.GetString() : null;
-                if (string.Equals(name, _options.Model, StringComparison.OrdinalIgnoreCase)) return true;
+                if (string.Equals(name, modelName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, modelName + ":latest", StringComparison.OrdinalIgnoreCase)) return true;
             }
             return false;
         }
